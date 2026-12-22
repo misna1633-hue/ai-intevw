@@ -8,16 +8,76 @@ import {
     Search, Bell, Users, TrendingUp, Shield, Award, Flame,
     Upload, Eye, Code, Code2, UserCheck, Briefcase, Lightbulb, ArrowRight,
     LogOut, CheckCircle2, Sparkles, Trash2, Check, ChevronRight,
-    MessageSquare, Mic, Video
+    MessageSquare, Mic, Video, PenLine, X, Plus, Download, Printer
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { getStoredCV, parseUploadedCVFile, removeStoredCV, CandidateCV } from "@/lib/cv-parser";
+import { getStoredCV, parseUploadedCVFile, removeStoredCV, saveCV, CandidateCV } from "@/lib/cv-parser";
 
 interface InterviewRecord {
     id: string;
     type: string;
     date: string;
     score: number;
+}
+
+interface ResumeEdu { college: string; years: string; degree: string }
+interface ResumeExp { company: string; years: string; role: string; details: string }
+interface ResumeForm {
+    name: string; email: string; phone: string; location: string;
+    about: string;
+    education: ResumeEdu[];
+    experience: ResumeExp[];
+    skills: string;
+    projects: string;
+    extras: string;
+}
+
+const emptyResumeForm = (name = "", email = ""): ResumeForm => ({
+    name, email, phone: "", location: "",
+    about: "",
+    education: [{ college: "", years: "", degree: "" }],
+    experience: [{ company: "", years: "", role: "", details: "" }],
+    skills: "",
+    projects: "",
+    extras: "",
+});
+
+// Builds a clean, ATS-friendly plain-text resume from the form
+function buildResumeText(f: ResumeForm): string {
+    const out: string[] = [];
+    out.push((f.name || "YOUR NAME").toUpperCase());
+    const contact = [f.email, f.phone, f.location].filter(Boolean).join(" | ");
+    if (contact) out.push(contact);
+    out.push("");
+
+    const section = (title: string, lines: string[]) => {
+        if (!lines.some((l) => l.trim())) return;
+        out.push(`${title}:`);
+        out.push("-".repeat(title.length + 1));
+        out.push(...lines);
+        out.push("");
+    };
+
+    section("ABOUT ME", [f.about.trim()]);
+
+    section("EDUCATION", f.education.flatMap((e) => {
+        if (!e.college.trim() && !e.degree.trim()) return [];
+        return [[e.college.trim(), e.years.trim()].filter(Boolean).join(" | "), e.degree.trim(), ""];
+    }));
+
+    section("WORK EXPERIENCE", f.experience.flatMap((e) => {
+        if (!e.company.trim() && !e.role.trim()) return [];
+        const bullets = e.details.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => `- ${l.replace(/^[-•*]\s*/, "")}`);
+        return [[e.company.trim(), e.years.trim()].filter(Boolean).join(" | "), e.role.trim(), ...bullets, ""];
+    }));
+
+    const skillList = f.skills.split(",").map((x) => x.trim()).filter(Boolean);
+    section("SKILLS", [skillList.join(", ")]);
+
+    section("PROJECTS", f.projects.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => `- ${l.replace(/^[-•*]\s*/, "")}`));
+    section("ADDITIONAL INFORMATION", f.extras.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => `- ${l.replace(/^[-•*]\s*/, "")}`));
+
+    return out.join("\n").trim() + "\n";
 }
 
 export default function CandidateDashboard() {
@@ -30,6 +90,9 @@ export default function CandidateDashboard() {
     const [isUploadingCV, setIsUploadingCV] = useState(false);
     const [dragActive, setDragActive] = useState(false);
     const [activeTab, setActiveTab] = useState<"dashboard" | "history">("dashboard");
+    const [showBuilder, setShowBuilder] = useState(false);
+    const [resumeForm, setResumeForm] = useState<ResumeForm>(emptyResumeForm());
+    const [builderSaved, setBuilderSaved] = useState(false);
 
     useEffect(() => {
         const token = localStorage.getItem("candidate_token");
@@ -62,6 +125,72 @@ export default function CandidateDashboard() {
 
         fetchHistory();
     }, [router]);
+
+    // ---------------- Resume maker ----------------
+    const openBuilder = () => {
+        let form: ResumeForm | null = null;
+        try {
+            const saved = localStorage.getItem("resume_builder_form");
+            if (saved) form = JSON.parse(saved);
+        } catch { }
+        setResumeForm(form || emptyResumeForm(user?.name || "", user?.email || ""));
+        setBuilderSaved(false);
+        setShowBuilder(true);
+    };
+
+    const updateForm = (patch: Partial<ResumeForm>) => { setResumeForm((f) => ({ ...f, ...patch })); setBuilderSaved(false); };
+    const updateEdu = (i: number, patch: Partial<ResumeEdu>) =>
+        updateForm({ education: resumeForm.education.map((e, k) => (k === i ? { ...e, ...patch } : e)) });
+    const updateExp = (i: number, patch: Partial<ResumeExp>) =>
+        updateForm({ experience: resumeForm.experience.map((e, k) => (k === i ? { ...e, ...patch } : e)) });
+
+    const resumeText = buildResumeText(resumeForm);
+
+    const saveBuiltResume = () => {
+        const text = resumeText;
+        const skills = resumeForm.skills.split(",").map((x) => x.trim()).filter(Boolean);
+        const firstEdu = resumeForm.education.find((e) => e.degree.trim() || e.college.trim());
+        const roles = resumeForm.experience.map((e) => e.role.trim()).filter(Boolean);
+        const cvData: CandidateCV = {
+            fileName: `${(resumeForm.name || "My").trim().replace(/\s+/g, "_")}_Resume.txt`,
+            fileSize: (new Blob([text]).size / 1024).toFixed(1) + " KB",
+            uploadDate: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
+            rawText: text.slice(0, 6000),
+            readStatus: "ok",
+            summary: {
+                skills,
+                education: firstEdu ? [firstEdu.degree, firstEdu.college].filter(Boolean).join(", ") : undefined,
+                roles: roles.length ? roles : ["Candidate / Student"],
+            },
+        };
+        saveCV(cvData);
+        try {
+            localStorage.setItem("active_interview_cv", JSON.stringify(cvData));
+            localStorage.setItem("resume_builder_form", JSON.stringify(resumeForm));
+        } catch { }
+        setCv(cvData);
+        setBuilderSaved(true);
+    };
+
+    const downloadResume = () => {
+        const blob = new Blob([resumeText], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${(resumeForm.name || "My").trim().replace(/\s+/g, "_")}_Resume.txt`;
+        a.click();
+        URL.revokeObjectURL(url);
+    };
+
+    const printResume = () => {
+        const esc = resumeText.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const w = window.open("", "_blank");
+        if (!w) { alert("Please allow pop-ups to save as PDF."); return; }
+        w.document.write(`<html><head><title>${resumeForm.name || "Resume"}</title><style>body{font-family:Arial,Helvetica,sans-serif;padding:40px;white-space:pre-wrap;line-height:1.55;font-size:13px;color:#111}</style></head><body>${esc}</body></html>`);
+        w.document.close();
+        w.focus();
+        w.print();
+    };
 
     const handleCVUpload = async (file: File) => {
         if (!file) return;
@@ -372,7 +501,7 @@ export default function CandidateDashboard() {
                                             {cv ? (
                                                 <>File: <span className="text-slate-900 font-bold">{cv.fileName}</span> • Uploaded {cv.uploadDate}</>
                                             ) : (
-                                                "Attach your PDF, DOCX, or TXT resume to customize AI interview questions."
+                                                "Upload your PDF, DOCX or TXT resume, or make one right here, to customize the AI interview questions."
                                             )}
                                         </p>
                                     </div>
@@ -389,6 +518,14 @@ export default function CandidateDashboard() {
                                             Remove
                                         </button>
                                     )}
+
+                                    <button
+                                        onClick={openBuilder}
+                                        className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-blue-600/20 flex items-center gap-2 cursor-pointer"
+                                    >
+                                        <PenLine size={14} />
+                                        {typeof window !== "undefined" && localStorage.getItem("resume_builder_form") ? "Edit Resume" : "Make Resume"}
+                                    </button>
 
                                     <button
                                         onClick={() => fileInputRef.current?.click()}
@@ -593,6 +730,108 @@ export default function CandidateDashboard() {
                     )}
                 </main>
             </div>
+
+            {/* Resume Maker Modal */}
+            {showBuilder && (
+                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-start justify-center p-4 overflow-y-auto">
+                    <div className="bg-white w-full max-w-6xl rounded-3xl shadow-2xl my-6 border border-slate-200">
+                        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+                            <div>
+                                <h2 className="text-lg font-bold text-slate-900">Make Your Resume</h2>
+                                <p className="text-xs text-slate-500">Fill in the details. Your resume is built on the right and saved as your active CV.</p>
+                            </div>
+                            <button onClick={() => setShowBuilder(false)} className="p-2 rounded-xl hover:bg-slate-100 text-slate-600"><X size={18} /></button>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 p-6">
+                            {/* Form */}
+                            <div className="space-y-5 max-h-[70vh] overflow-y-auto pr-2">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <input value={resumeForm.name} onChange={(e) => updateForm({ name: e.target.value })} placeholder="Full name" className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                                    <input value={resumeForm.email} onChange={(e) => updateForm({ email: e.target.value })} placeholder="Email" className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                                    <input value={resumeForm.phone} onChange={(e) => updateForm({ phone: e.target.value })} placeholder="Phone (10 digits)" className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                                    <input value={resumeForm.location} onChange={(e) => updateForm({ location: e.target.value })} placeholder="City, State" className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                                </div>
+
+                                <div>
+                                    <label className="text-xs font-bold text-slate-700">About me</label>
+                                    <textarea value={resumeForm.about} onChange={(e) => updateForm({ about: e.target.value })} rows={3} placeholder="2-3 lines about you and your goals" className="mt-1 w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                                </div>
+
+                                <div className="space-y-3">
+                                    <div className="flex items-center justify-between">
+                                        <label className="text-xs font-bold text-slate-700">Education</label>
+                                        <button onClick={() => updateForm({ education: [...resumeForm.education, { college: "", years: "", degree: "" }] })} className="text-xs font-bold text-blue-700 flex items-center gap-1"><Plus size={12} /> Add</button>
+                                    </div>
+                                    {resumeForm.education.map((e, i) => (
+                                        <div key={i} className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2 relative">
+                                            {resumeForm.education.length > 1 && (
+                                                <button onClick={() => updateForm({ education: resumeForm.education.filter((_, k) => k !== i) })} className="absolute top-2 right-2 text-slate-400 hover:text-red-600"><X size={14} /></button>
+                                            )}
+                                            <input value={e.college} onChange={(ev) => updateEdu(i, { college: ev.target.value })} placeholder="College / University" className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                                            <div className="grid grid-cols-2 gap-2">
+                                                <input value={e.years} onChange={(ev) => updateEdu(i, { years: ev.target.value })} placeholder="Years, e.g. 2023 - 2027" className="px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                                                <input value={e.degree} onChange={(ev) => updateEdu(i, { degree: ev.target.value })} placeholder="Degree / course" className="px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+
+                                <div className="space-y-3">
+                                    <div className="flex items-center justify-between">
+                                        <label className="text-xs font-bold text-slate-700">Experience / Internships</label>
+                                        <button onClick={() => updateForm({ experience: [...resumeForm.experience, { company: "", years: "", role: "", details: "" }] })} className="text-xs font-bold text-blue-700 flex items-center gap-1"><Plus size={12} /> Add</button>
+                                    </div>
+                                    {resumeForm.experience.map((e, i) => (
+                                        <div key={i} className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2 relative">
+                                            {resumeForm.experience.length > 1 && (
+                                                <button onClick={() => updateForm({ experience: resumeForm.experience.filter((_, k) => k !== i) })} className="absolute top-2 right-2 text-slate-400 hover:text-red-600"><X size={14} /></button>
+                                            )}
+                                            <div className="grid grid-cols-2 gap-2">
+                                                <input value={e.company} onChange={(ev) => updateExp(i, { company: ev.target.value })} placeholder="Company" className="px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                                                <input value={e.years} onChange={(ev) => updateExp(i, { years: ev.target.value })} placeholder="Years" className="px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                                            </div>
+                                            <input value={e.role} onChange={(ev) => updateExp(i, { role: ev.target.value })} placeholder="Role / job title" className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                                            <textarea value={e.details} onChange={(ev) => updateExp(i, { details: ev.target.value })} rows={3} placeholder="What you did (one point per line)" className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                                        </div>
+                                    ))}
+                                </div>
+
+                                <div>
+                                    <label className="text-xs font-bold text-slate-700">Skills <span className="font-normal text-slate-500">(separate with commas)</span></label>
+                                    <textarea value={resumeForm.skills} onChange={(e) => updateForm({ skills: e.target.value })} rows={2} placeholder="Python, SQL, React, Communication" className="mt-1 w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                                </div>
+                                <div>
+                                    <label className="text-xs font-bold text-slate-700">Projects <span className="font-normal text-slate-500">(one per line)</span></label>
+                                    <textarea value={resumeForm.projects} onChange={(e) => updateForm({ projects: e.target.value })} rows={3} placeholder="Student portal using React and Node.js" className="mt-1 w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                                </div>
+                                <div>
+                                    <label className="text-xs font-bold text-slate-700">Certificates / Achievements <span className="font-normal text-slate-500">(one per line)</span></label>
+                                    <textarea value={resumeForm.extras} onChange={(e) => updateForm({ extras: e.target.value })} rows={2} className="mt-1 w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                                </div>
+                            </div>
+
+                            {/* Live preview */}
+                            <div className="flex flex-col gap-3">
+                                <p className="text-xs font-bold text-slate-700">Live preview</p>
+                                <pre className="flex-1 max-h-[60vh] overflow-auto bg-slate-900 text-slate-100 text-xs leading-relaxed p-5 rounded-2xl whitespace-pre-wrap font-mono">{resumeText}</pre>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <button onClick={saveBuiltResume} className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-md shadow-emerald-600/20">
+                                        <CheckCircle2 size={14} /> Save as my CV
+                                    </button>
+                                    <button onClick={downloadResume} className="px-4 py-2.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 rounded-xl text-xs font-bold flex items-center gap-2">
+                                        <Download size={14} /> Download .TXT
+                                    </button>
+                                    <button onClick={printResume} className="px-4 py-2.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 rounded-xl text-xs font-bold flex items-center gap-2">
+                                        <Printer size={14} /> Save as PDF
+                                    </button>
+                                    {builderSaved && <span className="text-xs font-bold text-emerald-700">Saved. This is now your active CV.</span>}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
